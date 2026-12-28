@@ -1,1002 +1,194 @@
-/************************************************************
- * OTM QUOTATION ANALYZER
- * VERSION 3
- *
- * River Line Enterprise
- *
- * Main features:
- * 1. OCE
- * 2. NPPI multiplier
- * 3. NPPI Price = OCE × NPPI
- * 4. Dynamic tenderers
- * 5. N-1 known quotation inputs
- * 6. Automatic Nth quotation calculation
- * 7. X / Weighted Average
- * 8. Standard Deviation
- * 9. SLT
- * 10. Tenderer status
- * 11. Saved-workout support through client-side storage
- ************************************************************/
-
-
-/**
- * Web App entry point.
- */
-function doGet() {
-
-  return HtmlService
-    .createHtmlOutputFromFile('Index')
-    .setTitle('OTM Quotation Analyzer | River Line Enterprise')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
-
-}
-
-
-/**
- * Main tender calculation.
- */
-function calculateOTM(data) {
-
-  validateInputData_(data);
-
-
-  var oce = Number(data.oce);
-
-  var nppi = Number(data.nppi);
-
-  var n = Number(data.n);
-
-
-  /*
-   * NPPI PRICE
-   *
-   * NPPI Price = OCE × NPPI
-   *
-   * Example:
-   *
-   * OCE = 10,000,000
-   * NPPI = 0.90
-   *
-   * NPPI Price = 9,000,000
-   */
-  var nppiPrice =
-    oce * nppi;
-
-
-  /*
-   * Known N-1 percentages.
-   */
-  var knownPercentages =
-    data.percentages.map(function(value) {
-
-      return Number(value);
-
-    });
-
-
-  /*
-   * Convert percentages into actual quotation prices.
-   *
-   * Example:
-   *
-   * -10%
-   *
-   * = OCE × (100 - 10) / 100
-   *
-   * = OCE × 0.90
-   */
-  var knownQuotes =
-    knownPercentages.map(function(percent) {
-
-      return calculateQuotedPrice_(
-        oce,
-        percent
-      );
-
-    });
-
-
-  /*
-   * Solve unknown Nth quotation.
-   */
-  var unknownResult =
-    solveUnknownQuotation_(
-      oce,
-      nppiPrice,
-      n,
-      knownQuotes
-    );
-
-
-  /*
-   * Add unknown quotation.
-   */
-  var allQuotes =
-    knownQuotes.slice();
-
-  allQuotes.push(
-    unknownResult.awardedQuote
-  );
-
-
-  /*
-   * Final statistics.
-   */
-  var finalCalculation =
-    calculateStatistics_(
-      allQuotes,
-      oce,
-      nppiPrice
-    );
-
-
-  /*
-   * All percentages.
-   */
-  var allPercentages =
-    knownPercentages.slice();
-
-  allPercentages.push(
-    unknownResult.awardedPercentage
-  );
-
-
-  /*
-   * Build bidder list.
-   */
-  var bidders = [];
-
-
-  for (var i = 0; i < n; i++) {
-
-    var quote =
-      allQuotes[i];
-
-    var percentage =
-      allPercentages[i];
-
-    var distance =
-      quote -
-      finalCalculation.slt;
-
-    var status;
-
-
-    if (
-      quote <
-      finalCalculation.slt -
-      0.005
-    ) {
-
-      status = 'ELIMINATED';
-
-    } else {
-
-      status = 'COMPETITIVE';
-
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Calculator</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 16px;
     }
-
-
-    bidders.push({
-
-      tenderer: i + 1,
-
-      percentage: percentage,
-
-      quote: quote,
-
-      distance: distance,
-
-      absoluteDistance:
-        Math.abs(distance),
-
-      status: status
-
-    });
-
-  }
-
-
-  /*
-   * Eligible bidders.
-   */
-  var eligible =
-    bidders.filter(function(bidder) {
-
-      return bidder.quote >=
-        finalCalculation.slt -
-        0.005;
-
-    });
-
-
-  /*
-   * Closest to SLT.
-   */
-  eligible.sort(function(a, b) {
-
-    if (
-      Math.abs(
-        a.absoluteDistance -
-        b.absoluteDistance
-      ) < 0.005
-    ) {
-
-      return a.quote - b.quote;
-
+    .calc {
+      width: 100%;
+      max-width: 340px;
+      background: #1e293b;
+      border-radius: 18px;
+      padding: 20px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
     }
-
-    return a.absoluteDistance -
-      b.absoluteDistance;
-
-  });
-
-
-  /*
-   * Ranking.
-   */
-  eligible.forEach(
-    function(bidder, index) {
-
-      bidder.rank =
-        index + 1;
-
+    .screen {
+      background: #0f172a;
+      border-radius: 12px;
+      padding: 16px;
+      text-align: right;
+      margin-bottom: 16px;
+      overflow-x: auto;
     }
-  );
-
-
-  /*
-   * The calculated Nth tenderer
-   * is the proposed quotation.
-   */
-  var recommendedTenderer =
-    unknownResult.tenderer;
-
-
-  bidders.forEach(function(bidder) {
-
-    if (
-      bidder.tenderer ===
-      recommendedTenderer
-    ) {
-
-      bidder.status =
-        'RECOMMENDED';
-
-      bidder.rank = 1;
-
+    .history {
+      font-size: 0.9rem;
+      color: #94a3b8;
+      min-height: 1.2rem;
     }
-
-  });
-
-
-  return {
-
-    project:
-      data.project || '',
-
-    tenderId:
-      data.tenderId || '',
-
-    procuringEntity:
-      data.procuringEntity || '',
-
-    tenderDate:
-      data.tenderDate || '',
-
-    location:
-      data.location || '',
-
-
-    oce:
-      oce,
-
-    nppi:
-      nppi,
-
-    nppiPrice:
-      nppiPrice,
-
-    n:
-      n,
-
-
-    knownQuotes:
-      knownQuotes,
-
-    knownPercentages:
-      knownPercentages,
-
-
-    allQuotes:
-      allQuotes,
-
-    allPercentages:
-      allPercentages,
-
-
-    average:
-      finalCalculation.average,
-
-    weightedAverage:
-      finalCalculation.x,
-
-    standardDeviation:
-      finalCalculation.sd,
-
-    slt:
-      finalCalculation.slt,
-
-
-    awardedQuote:
-      unknownResult.awardedQuote,
-
-    awardedPercentage:
-      unknownResult.awardedPercentage,
-
-
-    differenceFromSLT:
-      Math.abs(
-        unknownResult.awardedQuote -
-        finalCalculation.slt
-      ),
-
-
-    tenderer:
-      recommendedTenderer,
-
-
-    bidders:
-      bidders,
-
-
-    eligibleCount:
-      eligible.length,
-
-
-    eliminatedCount:
-      bidders.length -
-      eligible.length
-
-  };
-
-}
-
-
-/**
- * Validate calculation input.
- */
-function validateInputData_(data) {
-
-  if (!data) {
-
-    throw new Error(
-      'No tender data was received.'
-    );
-
-  }
-
-
-  var oce =
-    Number(data.oce);
-
-  var nppi =
-    Number(data.nppi);
-
-  var n =
-    Number(data.n);
-
-
-  if (
-    !isFinite(oce) ||
-    oce <= 0
-  ) {
-
-    throw new Error(
-      'OCE must be greater than zero.'
-    );
-
-  }
-
-
-  if (
-    !isFinite(nppi) ||
-    nppi <= 0
-  ) {
-
-    throw new Error(
-      'NPPI must be greater than zero.'
-    );
-
-  }
-
-
-  if (
-    !Number.isInteger(n) ||
-    n < 2
-  ) {
-
-    throw new Error(
-      'Number of tenderers must be at least 2.'
-    );
-
-  }
-
-
-  if (
-    !Array.isArray(data.percentages) ||
-    data.percentages.length !==
-    n - 1
-  ) {
-
-    throw new Error(
-      'Exactly N-1 quotation values are required.'
-    );
-
-  }
-
-
-  data.percentages.forEach(
-    function(value, index) {
-
-      var number =
-        Number(value);
-
-
-      if (!isFinite(number)) {
-
-        throw new Error(
-          'Invalid quotation percentage for Tenderer ' +
-          (index + 1) +
-          '.'
-        );
-
-      }
-
+    .display {
+      font-size: 2.2rem;
+      font-weight: 600;
+      min-height: 2.6rem;
+      word-break: break-all;
     }
-  );
-
-}
-
-
-/**
- * Convert quotation percentage to
- * actual quoted price.
- *
- * -10 means 10% below OCE.
- *
- * +5 means 5% above OCE.
- */
-function calculateQuotedPrice_(
-  oce,
-  percentage
-) {
-
-  return oce *
-    (100 + percentage) /
-    100;
-
-}
-
-
-/**
- * Calculate statistics.
- *
- * X =
- *
- * 0.5 × Average
- * +
- * 0.2 × OCE
- * +
- * 0.3 × NPPI Price
- *
- *
- * Sd =
- *
- * sqrt[
- *   Σ(xi-X)^2 / N
- * ]
- *
- *
- * SLT =
- *
- * X - Sd
- */
-function calculateStatistics_(
-  quotes,
-  oce,
-  nppiPrice
-) {
-
-  var n =
-    quotes.length;
-
-
-  var sum = 0;
-
-
-  quotes.forEach(function(q) {
-
-    sum += q;
-
-  });
-
-
-  var average =
-    sum / n;
-
-
-  /*
-   * Weighted average.
-   */
-  var x =
-    0.5 * average +
-    0.2 * oce +
-    0.3 * nppiPrice;
-
-
-  /*
-   * Standard deviation.
-   */
-  var squaredSum = 0;
-
-
-  quotes.forEach(function(q) {
-
-    var difference =
-      q - x;
-
-
-    squaredSum +=
-      difference *
-      difference;
-
-  });
-
-
-  var sd =
-    Math.sqrt(
-      squaredSum / n
-    );
-
-
-  /*
-   * SLT.
-   */
-  var slt =
-    x - sd;
-
-
-  return {
-
-    average:
-      average,
-
-    x:
-      x,
-
-    sd:
-      sd,
-
-    slt:
-      slt
-
-  };
-
-}
-
-
-/**
- * Solve the unknown Nth quotation.
- *
- * We search for the quotation on the
- * eligible side of SLT:
- *
- *     Q >= SLT(Q)
- *
- * and try to make:
- *
- *     Q - SLT(Q)
- *
- * as small as possible.
- */
-function solveUnknownQuotation_(
-  oce,
-  nppiPrice,
-  n,
-  knownQuotes
-) {
-
-
-  var minQuote = 0;
-
-  var maxQuote = oce;
-
-
-  /**
-   * Evaluate a candidate quotation.
-   */
-  function evaluate(q) {
-
-    var quotes =
-      knownQuotes.slice();
-
-    quotes.push(q);
-
-
-    return calculateStatistics_(
-      quotes,
-      oce,
-      nppiPrice
-    );
-
-  }
-
-
-  /*
-   * Function:
-   *
-   * f(Q) = Q - SLT(Q)
-   */
-  var fMin =
-    minQuote -
-    evaluate(minQuote).slt;
-
-
-  var fMax =
-    maxQuote -
-    evaluate(maxQuote).slt;
-
-
-  var bestQuote;
-
-
-  /*
-   * If root exists, use binary search.
-   */
-  if (
-    fMin * fMax <= 0
-  ) {
-
-    var low =
-      minQuote;
-
-    var high =
-      maxQuote;
-
-
-    for (
-      var iteration = 0;
-      iteration < 150;
-      iteration++
-    ) {
-
-      var mid =
-        (low + high) / 2;
-
-
-      var fMid =
-        mid -
-        evaluate(mid).slt;
-
-
-      if (
-        Math.abs(fMid) <
-        0.000001
-      ) {
-
-        bestQuote =
-          mid;
-
-        break;
-
-      }
-
-
-      if (
-        fMin * fMid <= 0
-      ) {
-
-        high =
-          mid;
-
-        fMax =
-          fMid;
-
-      } else {
-
-        low =
-          mid;
-
-        fMin =
-          fMid;
-
-      }
-
+    .keys {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
     }
-
-
-    if (
-      bestQuote ===
-      undefined
-    ) {
-
-      bestQuote =
-        (low + high) / 2;
-
+    button {
+      border: 0;
+      border-radius: 12px;
+      padding: 16px;
+      font-size: 1.15rem;
+      font-weight: 600;
+      cursor: pointer;
+      background: #334155;
+      color: #f8fafc;
+      transition: transform 0.06s ease, filter 0.15s ease;
     }
-
-  } else {
-
-    /*
-     * High resolution fallback.
-     */
-    var steps =
-      200000;
-
-
-    var bestGap =
-      Infinity;
-
-
-    for (
-      var i = 0;
-      i <= steps;
-      i++
-    ) {
-
-      var q =
-        minQuote +
-        (
-          maxQuote -
-          minQuote
-        ) *
-        i /
-        steps;
-
-
-      var calc =
-        evaluate(q);
-
-
-      var gap =
-        q - calc.slt;
-
-
-      if (
-        gap >= 0 &&
-        gap < bestGap
-      ) {
-
-        bestGap =
-          gap;
-
-        bestQuote =
-          q;
-
-      }
-
-    }
-
-
-    if (
-      bestQuote ===
-      undefined
-    ) {
-
-      bestQuote =
-        maxQuote;
-
-    }
-
-  }
-
-
-  /*
-   * Refinement.
-   */
-  var refinement =
-    oce / 1000;
-
-
-  for (
-    var pass = 0;
-    pass < 10;
-    pass++
-  ) {
-
-    var start =
-      Math.max(
-        minQuote,
-        bestQuote -
-        refinement
-      );
-
-
-    var end =
-      Math.min(
-        maxQuote,
-        bestQuote +
-        refinement
-      );
-
-
-    var localBest =
-      bestQuote;
-
-
-    var localGap =
-      Infinity;
-
-
-    var localSteps =
-      500;
-
-
-    for (
-      var j = 0;
-      j <= localSteps;
-      j++
-    ) {
-
-      var q2 =
-        start +
-        (
-          end -
-          start
-        ) *
-        j /
-        localSteps;
-
-
-      var calc2 =
-        evaluate(q2);
-
-
-      var gap2 =
-        q2 -
-        calc2.slt;
-
-
-      if (
-        gap2 >= 0 &&
-        gap2 < localGap
-      ) {
-
-        localGap =
-          gap2;
-
-        localBest =
-          q2;
-
-      }
-
-    }
-
-
-    bestQuote =
-      localBest;
-
-
-    refinement /=
-      10;
-
-  }
-
-
-  /*
-   * Convert final quotation
-   * back to percentage.
-   */
-  var percentage =
-    (
-      bestQuote /
-      oce -
-      1
-    ) * 100;
-
-
-  return {
-
-    tenderer:
-      n,
-
-    awardedQuote:
-      bestQuote,
-
-    awardedPercentage:
-      percentage
-
-  };
-
-}
-
-/**
- * Independent exact-price quotation test.
- * Unlike calculateOTM(), this does not generate an unknown N-th quote.
- */
-function calculateTest(data) {
-
-  if (!data) throw new Error('No test data was received.');
-
-  var oce = Number(data.oce);
-  var nppi = Number(data.nppi);
-  var quotes = Array.isArray(data.quotes)
-    ? data.quotes.map(function(v){ return Number(v); })
-    : [];
-
-  if (!isFinite(oce) || oce <= 0) throw new Error('OCE must be greater than zero.');
-  if (!isFinite(nppi) || nppi <= 0) throw new Error('NPPI must be greater than zero.');
-  if (!quotes.length) throw new Error('At least one quotation price is required.');
-
-  quotes.forEach(function(q,i){
-    if (!isFinite(q) || q < 0) {
-      throw new Error('Invalid quotation price for Tenderer ' + (i + 1) + '.');
-    }
-  });
-
-  var n = quotes.length;
-  var nppiPrice = oce * nppi;
-  var average = quotes.reduce(function(a,b){return a+b;},0) / n;
-  var x = 0.5 * average + 0.2 * oce + 0.3 * nppiPrice;
-
-  var squared = 0;
-  quotes.forEach(function(q){
-    var d = q - x;
-    squared += d * d;
-  });
-
-  var sd = Math.sqrt(squared / n);
-  var slt = x - sd;
-
-  var bidders = quotes.map(function(q,index){
-    var distance = q - slt;
-    return {
-      tenderer:index + 1,
-      quote:q,
-      percentage:((q / oce) - 1) * 100,
-      distance:distance,
-      absoluteDistance:Math.abs(distance),
-      status:q >= slt - 0.005 ? 'ELIGIBLE' : 'ELIMINATED',
-      rank:null
+    button:hover { filter: brightness(1.12); }
+    button:active { transform: scale(0.96); }
+    .op { background: #3b82f6; }
+    .util { background: #475569; }
+    .eq { background: #10b981; grid-column: span 2; }
+  </style>
+</head>
+<body>
+  <div class="calc">
+    <div class="screen">
+      <div class="history" id="history"></div>
+      <div class="display" id="display">0</div>
+    </div>
+    <div class="keys">
+      <button class="util" data-action="clear">C</button>
+      <button class="util" data-action="back">⌫</button>
+      <button class="util" data-op="%">%</button>
+      <button class="op" data-op="/">÷</button>
+
+      <button data-num="7">7</button>
+      <button data-num="8">8</button>
+      <button data-num="9">9</button>
+      <button class="op" data-op="*">×</button>
+
+      <button data-num="4">4</button>
+      <button data-num="5">5</button>
+      <button data-num="6">6</button>
+      <button class="op" data-op="-">−</button>
+
+      <button data-num="1">1</button>
+      <button data-num="2">2</button>
+      <button data-num="3">3</button>
+      <button class="op" data-op="+">+</button>
+
+      <button data-num="0">0</button>
+      <button data-num=".">.</button>
+      <button class="eq" data-action="equals">=</button>
+    </div>
+  </div>
+
+  <script>
+    const displayEl = document.getElementById("display");
+    const historyEl = document.getElementById("history");
+
+    let current = "0";
+    let previous = null;
+    let operator = null;
+    let resetNext = false;
+
+    const fmt = (n) => {
+      if (!Number.isFinite(n)) return "Error";
+      return parseFloat(n.toPrecision(12)).toString();
     };
-  });
 
-  var eligible = bidders.filter(function(b){return b.status === 'ELIGIBLE';});
-
-  eligible.sort(function(a,b){
-    if (Math.abs(a.absoluteDistance - b.absoluteDistance) < 0.005) {
-      return a.quote - b.quote;
+    function updateUI() {
+      displayEl.textContent = current;
+      const sym = { "/": "÷", "*": "×", "-": "−", "+": "+", "%": "%" };
+      historyEl.textContent = previous !== null && operator ? `${previous} ${sym[operator]}` : "";
     }
-    return a.absoluteDistance - b.absoluteDistance;
-  });
 
-  eligible.forEach(function(b,index){b.rank=index + 1;});
-
-  var winner = eligible.length ? eligible[0] : null;
-
-  if (winner) {
-    bidders.forEach(function(b){
-      if (b.tenderer === winner.tenderer) {
-        b.status = 'RECOMMENDED';
-        b.rank = 1;
+    function inputNum(num) {
+      if (current === "Error") current = "0";
+      if (resetNext) {
+        current = num === "." ? "0." : num;
+        resetNext = false;
+        return updateUI();
       }
-    });
-  }
+      if (num === "." && current.includes(".")) return;
+      current = current === "0" && num !== "." ? num : current + num;
+      updateUI();
+    }
 
-  return {
-    oce:oce,
-    nppi:nppi,
-    nppiPrice:nppiPrice,
-    n:n,
-    quotes:quotes,
-    average:average,
-    weightedAverage:x,
-    standardDeviation:sd,
-    slt:slt,
-    bidders:bidders,
-    winner:winner,
-    eligibleCount:eligible.length,
-    eliminatedCount:n-eligible.length
-  };
-}
+    function calculate() {
+      if (previous === null || operator === null) return;
+      const a = parseFloat(previous);
+      const b = parseFloat(current);
+      let res = 0;
+
+      if (operator === "+") res = a + b;
+      else if (operator === "-") res = a - b;
+      else if (operator === "*") res = a * b;
+      else if (operator === "/") res = b === 0 ? Infinity : a / b;
+      else if (operator === "%") res = a % b;
+
+      current = fmt(res);
+      previous = null;
+      operator = null;
+      resetNext = true;
+      updateUI();
+    }
+
+    function chooseOp(op) {
+      if (current === "Error") return;
+      if (previous !== null && !resetNext) calculate();
+      previous = current;
+      operator = op;
+      resetNext = true;
+      updateUI();
+    }
+
+    function clearAll() {
+      current = "0";
+      previous = null;
+      operator = null;
+      resetNext = false;
+      updateUI();
+    }
+
+    function backspace() {
+      if (resetNext || current === "Error") return clearAll();
+      current = current.length > 1 ? current.slice(0, -1) : "0";
+      updateUI();
+    }
+
+    document.querySelector(".keys").addEventListener("click", (e) => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      if (btn.dataset.num) inputNum(btn.dataset.num);
+      else if (btn.dataset.op) chooseOp(btn.dataset.op);
+      else if (btn.dataset.action === "equals") calculate();
+      else if (btn.dataset.action === "clear") clearAll();
+      else if (btn.dataset.action === "back") backspace();
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if ((e.key >= "0" && e.key <= "9") || e.key === ".") inputNum(e.key);
+      else if (["+", "-", "*", "/", "%"].includes(e.key)) chooseOp(e.key);
+      else if (e.key === "Enter" || e.key === "=") { e.preventDefault(); calculate(); }
+      else if (e.key === "Backspace") backspace();
+      else if (e.key === "Escape") clearAll();
+    });
+  </script>
+</body>
+</html>
